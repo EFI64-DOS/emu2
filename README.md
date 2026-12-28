@@ -16,8 +16,8 @@ CMake fetches the revision pinned in [CMakeLists.txt](CMakeLists.txt) into the i
 
 ## License
 
-Original EFI64-DOS contributions use [GPL-2.0-only](LICENSE).
+Original EFI64-DOS contributions use [GPL-2.0-only OR GPL-3.0-or-later](LICENSE).
 
-[dmsc/emu2 at 9d8698d](https://github.com/dmsc/emu2/tree/9d8698d06e67359bc8b230c2d19d5b1503e60819) · [GPL version 2](LICENSE)
+[dmsc/emu2 at 9d8698d](https://github.com/dmsc/emu2/tree/9d8698d06e67359bc8b230c2d19d5b1503e60819) · [GPL version 2](LICENSE.GPL-2.0)
 
 Daniel Serpell and other emu2 contributors. The upstream CPU header credits David Hedley’s pcemu. The EFI64-DOS port changes the emulator, DOS services, devices and host integration. The changes are distributed in `emu2.patch`.
