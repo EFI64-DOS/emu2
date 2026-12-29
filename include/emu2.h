@@ -6,6 +6,7 @@
 #define EFI64_DOS_EMU2_H
 
 void Emu2ReportError(void);
+int Emu2UsesDisplay(void);
 void Emu2Reset(void);
 extern int v3_enabled;
 int Emu2Run(int argc, char **argv);

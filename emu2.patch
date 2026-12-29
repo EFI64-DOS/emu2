@@ -1,5 +1,5 @@
 diff --git a/src/cpu.c b/src/cpu.c
-index c32757f..490aa0a 100644
+index c32757f..b4488d3 100644
 --- a/src/cpu.c
 +++ b/src/cpu.c
 @@ -1,3 +1,4 @@
@@ -895,9 +895,12 @@ index c32757f..490aa0a 100644
  static uint8_t GetModRMRMB(unsigned ModRM)
  {
      if(ModRM >= 0xc0)
-@@ -419,18 +1065,202 @@ static void SetModRMRMB(unsigned ModRM, uint8_t val)
+@@ -419,18 +1065,221 @@ static void SetModRMRMB(unsigned ModRM, uint8_t val)
  static void next_instruction(void)
  {
++#if TRACE_DOSX
++    uint32_t previous_ip = start_ip;
++#endif
      start_ip = ip;
 -    if(sregs[CS] == 0 && ip < 0x100) // Handle our BIOS codes
 +    lock_prefix = 0;
@@ -905,15 +908,26 @@ index c32757f..490aa0a 100644
 +        restart_sp = GetDReg(SP);
 +        restart_flags = CompressFlagsD();
 +    }
-+    static unsigned dosx_copy_loop_trace;
-+    if (gTraceDosx && sregs[CS] == 0x0070 && ip >= 0x058C && ip <= 0x0591 && dosx_copy_loop_trace++ < 1200)
-+        debug(debug_dos, "DOSX copy loop %04X:%04X op=%02X AX=%04X CX=%04X SI=%04X DS=%04X:%08X=%02X DI=%04X ES=%04X:%08X=%02X SS:SP=%04X:%04X stack=%04X ZF=%d DF=%d PM=%d PG=%d\n",
-+              sregs[CS], (uint16_t)ip, GetMemB(CS, ip), wregs[AX], wregs[CX], wregs[SI], sregs[DS],
-+              seg_base[DS] + wregs[SI], GetMemB(DS, wregs[SI]), wregs[DI], sregs[ES],
-+              seg_base[ES] + wregs[DI], GetMemB(ES, wregs[DI]), sregs[SS], wregs[SP],
-+              GetMemW(SS, wregs[SP]), ZF, DF, protected_mode,
-+              (control_regs[0] & 0x80000000U) != 0);
-+    if (!gTraceDosx) dosx_copy_loop_trace = 0;
++#if TRACE_DOSX
++    // DOSX aliases the same code at different selectors. Identify the
++    // LODSB/STOSB/CMP AL,AH loop, and sample calls rather than every byte.
++    static unsigned copies;
++    if (!gTraceDosx) copies = 0;
++    else if (protected_mode && !vm86_mode && ip == 0x058C && previous_ip == 0x058A &&
++             (wregs[AX] >> 8) == '$' && copies < 32 &&
++             GetMemW(CS, ip) == 0xAAAC && GetMemW(CS, ip+2) == 0xC43A &&
++             GetMemW(CS, ip+4) == 0xFA75) {
++        copies++;
++        // PUSH DS precedes the copy helper, above the near return IP.
++        unsigned si = wregs[SI], sp = wregs[SP];
++        debug(debug_dos, "DOSX copy %04X:%04X CSbase=%08X ret=%04X callerDS=%04X "
++              "DS:SI=%04X:%04X base=%08X limit=%08X attr=%02X ES:DI=%04X:%04X "
++              "stop=%02X byte=%02X DF=%d\n",
++              sregs[CS], ip, seg_base[CS], GetMemW(SS,(uint16_t)(sp+2)), GetMemW(SS,sp),
++              sregs[DS], si, seg_base[DS], seg_limit[DS], seg_attr[DS], sregs[ES],
++              wregs[DI], wregs[AX] >> 8, GetMemB(DS,si), DF);
++    }
++#endif
 +    static uint32_t dosx_trace_count;
 +    if (gTraceDosx && (dosx_trace_count++ % 50000U) == 0)
 +        debug(debug_dos, "DOSX trace: %04X:%08X base=%08X bytes=%02X %02X %02X %02X %02X %02X AX=%04X BX=%04X CX=%04X DX=%04X SP=%04X\n",
@@ -977,6 +991,11 @@ index c32757f..490aa0a 100644
 +            debug(debug_dos, "WIN101 int21 %02u AX=%04X BX=%04X CX=%04X DX=%04X DS:DX=%04X:%04X SP=%04X\n",
 +                  win101_int_trace - 1, wregs[AX], wregs[BX], wregs[CX], wregs[DX], sregs[DS], wregs[DX], wregs[SP]);
 +        int set_mode = vm86_mode && intnum == 0x10 && !(wregs[AX] & 0xFF00);
++#if TRACE_DOSX
++        if (gTraceDosx && (intnum == 0x25 || intnum == 0x26))
++            debug(debug_dos, "DOSX INT %02X return=%04X:%04X SP=%04X next=%04X flags=%04X\n",
++                  intnum, cpuGetStack(2), cpuGetStack(0), wregs[SP], cpuGetStack(4), CompressFlagsD());
++#endif
          bios_routine(ip - 1);
 -        do_instruction(0xCF);
 +        if (gEmu2ShouldExit) return;
@@ -1101,7 +1120,7 @@ index c32757f..490aa0a 100644
      uint16_t dest_seg, dest_off;
  
      dest_off = GetMemAbsW(int_num * 4);
-@@ -441,15 +1271,110 @@ static void interrupt(unsigned int_num)
+@@ -441,15 +1290,110 @@ static void interrupt(unsigned int_num)
      PushWord(ip);
  
      ip = dest_off;
@@ -1216,7 +1235,7 @@ index c32757f..490aa0a 100644
  }
  
  static void trap_1(void)
-@@ -458,9 +1383,18 @@ static void trap_1(void)
+@@ -458,9 +1402,18 @@ static void trap_1(void)
      interrupt(1);
  }
  
@@ -1236,7 +1255,7 @@ index c32757f..490aa0a 100644
      ExpandFlags(tmp);
      if(TF)
          trap_1(); // this is the only way the TRAP flag can be set
-@@ -468,35 +1402,97 @@ static void do_popf(void)
+@@ -468,35 +1421,97 @@ static void do_popf(void)
  
  static void do_iret(void)
  {
@@ -1350,7 +1369,7 @@ index c32757f..490aa0a 100644
  }
  
  #define ADD_8()                                                                \
-@@ -724,6 +1720,9 @@ static void handle_irq(void)
+@@ -724,6 +1739,9 @@ static void handle_irq(void)
  #define MOV_WRi(reg)                                                           \
      wregs[reg] = FETCH_W();                                                    \
      break;
@@ -1360,7 +1379,7 @@ index c32757f..490aa0a 100644
  
  #define SEG_OVERRIDE(seg)                                                      \
      {                                                                          \
-@@ -857,11 +1856,44 @@ static void i_imul_r16w_d8(void)
+@@ -857,11 +1875,44 @@ static void i_imul_r16w_d8(void)
      SET_r16w();
  }
  
@@ -1408,7 +1427,7 @@ index c32757f..490aa0a 100644
  }
  
  static void i_80pre(void)
-@@ -1117,47 +2149,125 @@ static void i_xchg_wr16(void)
+@@ -1117,47 +2168,125 @@ static void i_xchg_wr16(void)
  static void i_mov_wsreg(void)
  {
      int ModRM = FETCH_B();
@@ -1542,18 +1561,18 @@ index c32757f..490aa0a 100644
 +            debug(debug_dos, "DOSX immediate far call %04X:%08X -> %04X:%08X\n",
 +                  sregs[CS], start_ip, tgt_cs, tgt_ip);
 +    }
-+
-+    if (FaultIfNotPresent(tgt_cs) || CallGate16(tgt_cs)) return;
-+    if (operand32) { PushDword(sregs[CS]); PushDword(ip); }
-+    else { PushWord(sregs[CS]); PushWord(ip); }
  
 -    ip = tgt_ip;
 -    sregs[CS] = tgt_cs;
++    if (FaultIfNotPresent(tgt_cs) || CallGate16(tgt_cs)) return;
++    if (operand32) { PushDword(sregs[CS]); PushDword(ip); }
++    else { PushWord(sregs[CS]); PushWord(ip); }
++
 +    if (LoadSegment(CS, tgt_cs)) ip = operand32 || code_default32 ? tgt_ip : (uint16_t)tgt_ip;
  }
  
  static void i_sahf(void)
-@@ -1171,159 +2281,210 @@ static void i_lahf(void)
+@@ -1171,159 +2300,210 @@ static void i_lahf(void)
      wregs[AX] = (wregs[AX] & 0xFF) | (CompressFlags() << 8);
  }
  
@@ -1805,22 +1824,22 @@ index c32757f..490aa0a 100644
  static void i_ret(void)
  {
 -    ip = PopWord();
-+    ip = operand32 ? PopDword() : PopWord();
- }
- 
+-}
+-
 -static void i_les_dw(void)
-+// LxS loads an m16:16 or m16:32 pointer. Operand size determines the
-+// selector's position independently of the addressing mode of the source.
-+static void load_far_pointer(unsigned seg)
- {
+-{
 -    GET_r16w();
 -    dest = src;
 -    sregs[ES] = GetMemAbsW(ModRMAddress + 2);
 -    SET_r16w();
--}
--
++    ip = operand32 ? PopDword() : PopWord();
+ }
+ 
 -static void i_lds_dw(void)
--{
++// LxS loads an m16:16 or m16:32 pointer. Operand size determines the
++// selector's position independently of the addressing mode of the source.
++static void load_far_pointer(unsigned seg)
+ {
 -    GET_r16w();
 -    dest = src;
 -    sregs[DS] = GetMemAbsW(ModRMAddress + 2);
@@ -1836,7 +1855,7 @@ index c32757f..490aa0a 100644
  }
  
  static void i_mov_bd8(void)
-@@ -1347,24 +2508,44 @@ static void i_mov_wd16(void)
+@@ -1347,24 +2527,44 @@ static void i_mov_wd16(void)
  static void i_retf_d16(void)
  {
      uint16_t count = FETCH_W();
@@ -1884,7 +1903,7 @@ index c32757f..490aa0a 100644
  }
  
  static uint8_t shift1_b(uint8_t val, int ModRM)
-@@ -1688,6 +2869,37 @@ static void i_c0pre(void)
+@@ -1688,6 +2888,37 @@ static void i_c0pre(void)
      SetModRMRMB(ModRM, dest);
  }
  
@@ -1922,7 +1941,7 @@ index c32757f..490aa0a 100644
  static void i_c1pre(void)
  {
      int ModRM = FETCH_B();
-@@ -1785,37 +2997,43 @@ static void i_xlat(void)
+@@ -1785,37 +3016,43 @@ static void i_xlat(void)
  static void i_escape(void)
  {
      /* This is FPU opcodes 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde and 0xdf */
@@ -1973,7 +1992,7 @@ index c32757f..490aa0a 100644
          ip = ip + disp;
  }
  
-@@ -1825,11 +3043,15 @@ static void i_inal(void)
+@@ -1825,11 +3062,15 @@ static void i_inal(void)
      wregs[AX] = (wregs[AX] & 0xFF00) | read_port(port);
  }
  
@@ -1993,7 +2012,7 @@ index c32757f..490aa0a 100644
  }
  
  static void i_outal(void)
-@@ -1838,39 +3060,64 @@ static void i_outal(void)
+@@ -1838,39 +3079,64 @@ static void i_outal(void)
      write_port(port, wregs[AX] & 0xFF);
  }
  
@@ -2070,7 +2089,7 @@ index c32757f..490aa0a 100644
  }
  
  static void i_inaldx(void)
-@@ -1878,76 +3125,168 @@ static void i_inaldx(void)
+@@ -1878,76 +3144,168 @@ static void i_inaldx(void)
      wregs[AX] = (wregs[AX] & 0xFF00) | read_port(wregs[DX]);
  }
  
@@ -2269,7 +2288,7 @@ index c32757f..490aa0a 100644
      case 0x26: /* ES: */
          segment_override = ES;
          rep(flagval);
-@@ -1984,31 +3323,31 @@ static void rep(int flagval)
+@@ -1984,31 +3342,31 @@ static void rep(int flagval)
          REP_COUNT(i_movsb);
          break;
      case 0xa5: /* REP MOVSW */
@@ -2306,7 +2325,7 @@ index c32757f..490aa0a 100644
          break;
      default: /* Ignore REP */
          do_instruction(next);
-@@ -2091,6 +3430,44 @@ static void i_f6pre(void)
+@@ -2091,6 +3449,44 @@ static void i_f6pre(void)
  static void i_f7pre(void)
  {
      int ModRM = FETCH_B();
@@ -2351,7 +2370,7 @@ index c32757f..490aa0a 100644
      uint16_t dest = GetModRMRMW(ModRM);
  
      switch(ModRM & 0x38)
-@@ -2175,11 +3552,18 @@ static void i_f7pre(void)
+@@ -2175,11 +3571,18 @@ static void i_f7pre(void)
  
  static void i_sti(void)
  {
@@ -2370,7 +2389,7 @@ index c32757f..490aa0a 100644
      uint16_t tmp = wregs[SP];
      PushWord(wregs[AX]);
      PushWord(wregs[CX]);
-@@ -2193,6 +3577,13 @@ static void i_pusha(void)
+@@ -2193,6 +3596,13 @@ static void i_pusha(void)
  
  static void i_popa(void)
  {
@@ -2384,7 +2403,7 @@ index c32757f..490aa0a 100644
      wregs[DI] = PopWord();
      wregs[SI] = PopWord();
      wregs[BP] = PopWord();
-@@ -2239,6 +3630,35 @@ static void i_fepre(void)
+@@ -2239,6 +3649,35 @@ static void i_fepre(void)
  static void i_ffpre(void)
  {
      int ModRM = FETCH_B();
@@ -2420,7 +2439,7 @@ index c32757f..490aa0a 100644
      uint16_t dest = GetModRMRMW(ModRM);
  
      switch(ModRM & 0x38)
-@@ -2266,17 +3686,70 @@ static void i_ffpre(void)
+@@ -2266,17 +3705,70 @@ static void i_ffpre(void)
          ip = dest;
          break;
      case 0x18: /* CALL FAR ea */
@@ -2493,7 +2512,7 @@ index c32757f..490aa0a 100644
          break;
      case 0x30: /* PUSH ea */
          PushWord(dest);
-@@ -2289,28 +3762,41 @@ static void i_ffpre(void)
+@@ -2289,28 +3781,41 @@ static void i_ffpre(void)
  static void i_enter(void)
  {
      uint16_t stk = FETCH_W();
@@ -2519,11 +2538,11 @@ index c32757f..490aa0a 100644
 +        if (!wide_stack) parent = (uint16_t)parent;
 +        if (operand32) PushDword(GetMemAbsD(SegmentLinear(SS, parent)));
 +        else PushWord(GetMemW(SS, parent));
-     }
++    }
 +    if (level) {
 +        if (operand32) PushDword(frame);
 +        else PushWord(frame);
-+    }
+     }
 +    if (operand32) SetDReg(BP, frame);
 +    else wregs[BP] = frame;
 +    if (wide_stack) SetDReg(SP, GetDReg(SP) - stk);
@@ -2548,7 +2567,7 @@ index c32757f..490aa0a 100644
      printf("HALT instruction!\n");
      exit(0);
  }
-@@ -2330,8 +3816,203 @@ static void debug_instruction(void)
+@@ -2330,8 +3835,203 @@ static void debug_instruction(void)
      debug(debug_cpu, "%04X:%04X %s\n", sregs[CS], nip, disa(ip, nip, segment_override));
  }
  
@@ -2752,7 +2771,7 @@ index c32757f..490aa0a 100644
      if(debug_active(debug_cpu) && segment_override == NoSeg)
          debug_instruction();
      switch(code)
-@@ -2342,32 +4023,145 @@ static void do_instruction(uint8_t code)
+@@ -2342,32 +4042,145 @@ static void do_instruction(uint8_t code)
      case 0x03: OP_r16w(ADD);
      case 0x04: OP_ald8(ADD);
      case 0x05: OP_axd16(ADD);
@@ -2906,7 +2925,7 @@ index c32757f..490aa0a 100644
      case 0x20: OP_br8(AND);
      case 0x21: OP_wr16(AND);
      case 0x22: OP_r8b(AND);
-@@ -2392,57 +4186,61 @@ static void do_instruction(uint8_t code)
+@@ -2392,57 +4205,61 @@ static void do_instruction(uint8_t code)
      case 0x35: OP_axd16(XOR);
      case 0x36: SEG_OVERRIDE(SS);
      case 0x37: i_aaa();                                        break;
@@ -3008,7 +3027,7 @@ index c32757f..490aa0a 100644
      case 0x6b: i_imul_r16w_d8();                               break; /* 186 */
      case 0x6c: i_insb();                                       break; /* 186 */
      case 0x6d: i_insw();                                       break; /* 186 */
-@@ -2452,8 +4250,11 @@ static void do_instruction(uint8_t code)
+@@ -2452,8 +4269,11 @@ static void do_instruction(uint8_t code)
      case 0x71: do_cjump(!OF);                                  break;
      case 0x72: do_cjump(CF);                                   break;
      case 0x73: do_cjump(!CF);                                  break;
@@ -3022,7 +3041,7 @@ index c32757f..490aa0a 100644
      case 0x76: do_cjump(CF || ZF);                             break;
      case 0x77: do_cjump(!CF && !ZF);                           break;
      case 0x78: do_cjump(SF);                                   break;
-@@ -2465,17 +4266,36 @@ static void do_instruction(uint8_t code)
+@@ -2465,17 +4285,36 @@ static void do_instruction(uint8_t code)
      case 0x7e: do_cjump((!SF != !OF) || ZF);                   break;
      case 0x7f: do_cjump((!SF == !OF) && !ZF);                  break;
      case 0x80: i_80pre();                                      break;
@@ -3067,7 +3086,7 @@ index c32757f..490aa0a 100644
      case 0x8c: i_mov_wsreg();                                  break;
      case 0x8d: i_lea();                                        break;
      case 0x8e: i_mov_sregw();                                  break;
-@@ -2488,30 +4308,48 @@ static void do_instruction(uint8_t code)
+@@ -2488,30 +4327,48 @@ static void do_instruction(uint8_t code)
      case 0x95: XCHG_AX_WR(BP);
      case 0x96: XCHG_AX_WR(SI);
      case 0x97: XCHG_AX_WR(DI);
@@ -3131,7 +3150,7 @@ index c32757f..490aa0a 100644
      case 0xb0: MOV_BRL(AX);
      case 0xb1: MOV_BRL(CX);
      case 0xb2: MOV_BRL(DX);
-@@ -2520,34 +4358,43 @@ static void do_instruction(uint8_t code)
+@@ -2520,34 +4377,43 @@ static void do_instruction(uint8_t code)
      case 0xb5: MOV_BRH(CX);
      case 0xb6: MOV_BRH(DX);
      case 0xb7: MOV_BRH(BX);
@@ -3190,7 +3209,7 @@ index c32757f..490aa0a 100644
      case 0xd4: i_aam();                                        break;
      case 0xd5: i_aad();                                        break;
      case 0xd6: i_salc();                                       break;
-@@ -2565,18 +4412,30 @@ static void do_instruction(uint8_t code)
+@@ -2565,18 +4431,30 @@ static void do_instruction(uint8_t code)
      case 0xe2: i_loop();                                       break;
      case 0xe3: i_jcxz();                                       break;
      case 0xe4: i_inal();                                       break;
@@ -3228,7 +3247,7 @@ index c32757f..490aa0a 100644
      case 0xf1: i_undefined();                                  break;
      case 0xf2: rep(0);                                         break;
      case 0xf3: rep(1);                                         break;
-@@ -2595,10 +4454,45 @@ static void do_instruction(uint8_t code)
+@@ -2595,10 +4473,45 @@ static void do_instruction(uint8_t code)
      };
  }
  
@@ -3275,7 +3294,7 @@ index c32757f..490aa0a 100644
          if(ins_per_ms)
          {
              // Slowdown CPU count
-@@ -2613,8 +4507,50 @@ void execute(void)
+@@ -2613,8 +4526,50 @@ void execute(void)
              }
          }
          handle_irq();
@@ -3326,7 +3345,7 @@ index c32757f..490aa0a 100644
  }
  
  // Sleeps and advances next CPU time slice
-@@ -2632,8 +4568,12 @@ void cpu_usleep(int us)
+@@ -2632,8 +4587,12 @@ void cpu_usleep(int us)
  }
  
  // Set CPU registers from outside
@@ -3339,7 +3358,7 @@ index c32757f..490aa0a 100644
  void cpuSetCX(unsigned v) { wregs[CX] = v; }
  void cpuSetDX(unsigned v) { wregs[DX] = v; }
  void cpuSetBX(unsigned v) { wregs[BX] = v; }
-@@ -2641,10 +4581,10 @@ void cpuSetSP(unsigned v) { wregs[SP] = v; }
+@@ -2641,10 +4600,10 @@ void cpuSetSP(unsigned v) { wregs[SP] = v; }
  void cpuSetBP(unsigned v) { wregs[BP] = v; }
  void cpuSetSI(unsigned v) { wregs[SI] = v; }
  void cpuSetDI(unsigned v) { wregs[DI] = v; }
@@ -3354,7 +3373,7 @@ index c32757f..490aa0a 100644
  void cpuSetIP(unsigned v) { ip = v; }
  
  // Get CPU registers from outside
-@@ -2718,3 +4658,95 @@ void cpuTriggerIRQ(int num)
+@@ -2718,3 +4677,95 @@ void cpuTriggerIRQ(int num)
  {
      irq_mask |= (1 << num);
  }
@@ -3608,7 +3627,7 @@ index c53f4f2..9c7a044 100644
 +}
 \ No newline at end of file
 diff --git a/src/dos.c b/src/dos.c
-index c550737..593725e 100644
+index c550737..bbd4dac 100644
 --- a/src/dos.c
 +++ b/src/dos.c
 @@ -1,9 +1,12 @@
@@ -4397,7 +4416,7 @@ index c550737..593725e 100644
      case 0x1680:
          // Windows "release VM timeslice", use sleep instead of yield to give more
          // cpu to other tasks.
-@@ -1219,18 +1488,33 @@ void intr21(void)
+@@ -1219,18 +1488,35 @@ void intr21(void)
      // Process interrupt
      unsigned ax = cpuGetAX(), ah = ax >> 8;
  
@@ -4429,12 +4448,14 @@ index c550737..593725e 100644
 +        cpuClrFlag(cpuFlag_CF);
 +        break;
 +    case 0: // TERMINATE PROGRAM (same result as AH=4Ch with exit code 0)
-+        cpuSetAX(0x4C00);
++        // The top-level exit path uses the saved AX, nested EXEC reads live AX.
++        ax = 0x4C00;
++        cpuSetAX(ax);
 +        goto terminate_process;
      case 1: // CHARACTER INPUT WITH ECHO
          char_input(1);
          dos_putchar(cpuGetAX() & 0xFF, 1);
-@@ -1274,7 +1558,7 @@ void intr21(void)
+@@ -1274,7 +1560,7 @@ void intr21(void)
      case 0xA: // BUFFERED INPUT
      {
          unsigned addr = cpuGetAddrDS(cpuGetDX());
@@ -4443,7 +4464,7 @@ index c550737..593725e 100644
          if(!len)
          {
              debug(debug_dos, "\tbuffered input len = 0\n");
-@@ -1307,18 +1591,25 @@ void intr21(void)
+@@ -1307,18 +1593,25 @@ void intr21(void)
              }
              if(c == '\n' || c == EOF)
                  c = '\r';
@@ -4474,7 +4495,7 @@ index c550737..593725e 100644
              cpuSetAX(0x0B00);
          break;
      case 0xC: // FLUSH AND READ STDIN
-@@ -1338,8 +1629,10 @@ void intr21(void)
+@@ -1338,8 +1631,10 @@ void intr21(void)
          break;
      case 0x0E: // SELECT DEFAULT DRIVE
          dos_set_default_drive(cpuGetDX() & 0xFF);
@@ -4487,7 +4508,7 @@ index c550737..593725e 100644
          break;
      case 0x0F: // OPEN FILE USING FCB
          dos_open_file_fcb(0);
-@@ -1448,6 +1741,30 @@ void intr21(void)
+@@ -1448,6 +1743,30 @@ void intr21(void)
      case 0x1C: // GET DRIVE INFO
          dos_get_drive_info(cpuGetDX() & 0xFF);
          break;
@@ -4518,7 +4539,7 @@ index c550737..593725e 100644
      case 0x21: // RANDOM READ USING FCB
          dos_show_fcb();
          cpuSetAL(dos_rw_record_fcb(dosDTA, 0, 0, 0));
-@@ -1655,19 +1972,36 @@ void intr21(void)
+@@ -1655,19 +1974,36 @@ void intr21(void)
              cpuSetDX((cpuGetDX() & 0xFF00) | 1);
          else if(ax == 0x3301)
              cpuSetDX((cpuGetDX() & 0xFF00) | 1); // Ignore new state
@@ -4561,7 +4582,7 @@ index c550737..593725e 100644
      case 0x37: // get/set switch character
          cpuSetDX('/');
          break;
-@@ -1731,7 +2065,7 @@ void intr21(void)
+@@ -1731,7 +2067,7 @@ void intr21(void)
          }
          else
          {
@@ -4570,7 +4591,7 @@ index c550737..593725e 100644
              cpuSetAX(n);
          }
          dos_error = 0;
-@@ -1788,12 +2122,12 @@ void intr21(void)
+@@ -1788,12 +2124,12 @@ void intr21(void)
          if(devinfo[fd] == 0x80D3)
          {
              for(unsigned i = 0; i < len; i++)
@@ -4585,7 +4606,7 @@ index c550737..593725e 100644
              cpuSetAX(n);
          }
          dos_error = 0;
-@@ -1802,7 +2136,9 @@ void intr21(void)
+@@ -1802,7 +2138,9 @@ void intr21(void)
      }
      case 0x41: // UNLINK
      {
@@ -4596,7 +4617,7 @@ index c550737..593725e 100644
          if(!fname)
          {
              debug(debug_dos, "\t(file not found)\n");
-@@ -1874,6 +2210,27 @@ void intr21(void)
+@@ -1874,6 +2212,27 @@ void intr21(void)
      {
          int h = cpuGetBX();
          int al = ax & 0xFF;
@@ -4624,7 +4645,7 @@ index c550737..593725e 100644
          if((al < 4 || al == 6 || al == 7 || al == 10 || al == 12 || al == 16) &&
             !handles[h])
          {
-@@ -1915,7 +2272,7 @@ void intr21(void)
+@@ -1915,7 +2274,7 @@ void intr21(void)
          case 0x08: // CHECK DRIVE REMOVABLE
              h = h & 0xFF;
              h = h ? h - 1 : dos_get_default_drive();
@@ -4633,7 +4654,7 @@ index c550737..593725e 100644
                  cpuSetAX(0x0000);
              else
                  cpuSetAX(0x0001);
-@@ -1963,6 +2320,7 @@ void intr21(void)
+@@ -1963,6 +2322,7 @@ void intr21(void)
          debug(debug_dos, "\t%04x -> %04x\n", cpuGetBX(), (unsigned)h);
          handles[h] = handles[cpuGetBX()];
          devinfo[h] = devinfo[cpuGetBX()];
@@ -4641,7 +4662,7 @@ index c550737..593725e 100644
          cpuSetAX(h);
          dos_error = 0;
          cpuClrFlag(cpuFlag_CF);
-@@ -1983,13 +2341,19 @@ void intr21(void)
+@@ -1983,13 +2343,19 @@ void intr21(void)
              dos_close_file(cpuGetCX());
          handles[cpuGetCX()] = handles[cpuGetBX()];
          devinfo[cpuGetCX()] = devinfo[cpuGetBX()];
@@ -4662,7 +4683,7 @@ index c550737..593725e 100644
          debug(debug_dos, "\tcwd '%c' = '%s'\n", '@' + (int)(cpuGetDX() & 0xFF), path);
          putmem(cpuGetAddrDS(cpuGetSI()), path, 64);
          cpuSetAX(0x0100);
-@@ -2010,7 +2374,8 @@ void intr21(void)
+@@ -2010,7 +2376,8 @@ void intr21(void)
          }
          else
          {
@@ -4672,7 +4693,7 @@ index c550737..593725e 100644
              dos_error = 8;
              cpuSetAX(dos_error);
              cpuSetBX(max);
-@@ -2020,12 +2385,31 @@ void intr21(void)
+@@ -2020,12 +2387,31 @@ void intr21(void)
      }
      case 0x49: // FREE MEMORY BLOCK
      {
@@ -4706,7 +4727,7 @@ index c550737..593725e 100644
          uint16_t sz = mem_resize_segment(cpuGetES(), cpuGetBX());
          if(sz == cpuGetBX())
          {
-@@ -2045,6 +2429,7 @@ void intr21(void)
+@@ -2045,6 +2431,7 @@ void intr21(void)
      }
      case 0x4B: // EXEC
      {
@@ -4714,7 +4735,7 @@ index c550737..593725e 100644
          char *fname = dos_unix_path(cpuGetAddrDS(cpuGetDX()), 0, 0);
          if(!fname)
          {
-@@ -2084,7 +2469,7 @@ void intr21(void)
+@@ -2084,7 +2471,7 @@ void intr21(void)
              // Read command line parameters:
              int pb = cpuGetAddrES(cpuGetBX());
              int cmd_addr = cpuGetAddress(get16(pb + 4), get16(pb + 2));
@@ -4723,7 +4744,7 @@ index c550737..593725e 100644
              char *cmdline = getstr(cmd_addr + 1, clen);
              debug(debug_dos, "\texec command line: '%s %.*s'\n", prgname, clen, cmdline);
              char *env = "\0\0";
-@@ -2127,10 +2512,24 @@ void intr21(void)
+@@ -2127,10 +2514,24 @@ void intr21(void)
          free(fname);
          break;
      }
@@ -4751,7 +4772,7 @@ index c550737..593725e 100644
          if(0xFFFE == get16(cpuGetAddress(get_current_PSP(), 22)))
              exit(ax & 0xFF);
          else
-@@ -2138,7 +2537,7 @@ void intr21(void)
+@@ -2138,7 +2539,7 @@ void intr21(void)
              // Exit to parent
              // TODO: we must close all child file descriptors and deallocate
              //       child memory.
@@ -4760,7 +4781,7 @@ index c550737..593725e 100644
              // Patch INT 22h, 23h and 24h addresses to the ones saved in new PSP
              put16(0x88, get16(cpuGetAddress(get_current_PSP(), 10)));
              put16(0x8A, get16(cpuGetAddress(get_current_PSP(), 12)));
-@@ -2146,12 +2545,23 @@ void intr21(void)
+@@ -2146,12 +2547,23 @@ void intr21(void)
              put16(0x8E, get16(cpuGetAddress(get_current_PSP(), 16)));
              put16(0x90, get16(cpuGetAddress(get_current_PSP(), 18)));
              put16(0x92, get16(cpuGetAddress(get_current_PSP(), 20)));
@@ -4786,7 +4807,7 @@ index c550737..593725e 100644
              // Fixup interrupt return
              put16(stack, get16(0x22 * 4));
              put16(stack + 2, get16(0x22 * 4 + 2));
-@@ -2178,7 +2588,7 @@ void intr21(void)
+@@ -2178,7 +2590,7 @@ void intr21(void)
          break;
      case 0x52: // GET SYSVARS
          cpuSetES(dos_sysvars >> 4);
@@ -4795,7 +4816,7 @@ index c550737..593725e 100644
          break;
      case 0x55: // Create CHILD PSP
      {
-@@ -2261,15 +2671,66 @@ void intr21(void)
+@@ -2261,15 +2673,66 @@ void intr21(void)
      case 0x59: // GET EXTENDED ERROR
          cpuSetAX(dos_error);
          break;
@@ -4866,7 +4887,7 @@ index c550737..593725e 100644
          {
              dos_error = 3;
              cpuSetFlag(cpuFlag_CF);
-@@ -2277,12 +2738,14 @@ void intr21(void)
+@@ -2277,12 +2740,14 @@ void intr21(void)
          }
  
          // Copy input path to output
@@ -4882,7 +4903,7 @@ index c550737..593725e 100644
          cpuClrFlag(cpuFlag_CF);
          cpuSetAX(0x5C);
          break;
-@@ -2355,6 +2818,19 @@ void intr21(void)
+@@ -2355,6 +2820,19 @@ void intr21(void)
      case 0x67: // SET HANDLE COUNT
          cpuClrFlag(cpuFlag_CF);
          break;
@@ -4902,7 +4923,7 @@ index c550737..593725e 100644
      case 0x6C: // EXTENDED OPEN/CREATE FILE
      {
          unsigned cmod = cpuGetDX() & 0xFF;
-@@ -2396,7 +2872,7 @@ void intr21(void)
+@@ -2396,7 +2874,7 @@ void intr21(void)
  }
  
  // DOS int 22 - TERMINATE ADDRESS
@@ -4911,7 +4932,7 @@ index c550737..593725e 100644
  {
      debug(debug_dos, "D-22: TERMINATE HANDLER CALLED\n");
      // If we reached here, we must terminate now
-@@ -2534,8 +3010,24 @@ static void init_nls_data(void)
+@@ -2534,8 +3012,24 @@ static void init_nls_data(void)
      put16(nls_dbc_set_table, 0); // one entry at least.
  }
  
@@ -4936,7 +4957,7 @@ index c550737..593725e 100644
      char args[256], environ[4096];
      memset(args, 0, 256);
      memset(environ, 0, sizeof(environ));
-@@ -2545,9 +3037,6 @@ void init_dos(int argc, char **argv)
+@@ -2545,9 +3039,6 @@ void init_dos(int argc, char **argv)
      init_nls_data();
      init_append();
  
@@ -4946,7 +4967,7 @@ index c550737..593725e 100644
      // Init DOS version
      if(getenv(ENV_DOSVER))
      {
-@@ -2565,39 +3054,140 @@ void init_dos(int argc, char **argv)
+@@ -2565,39 +3056,140 @@ void init_dos(int argc, char **argv)
          debug(debug_dos, "set dos version to '%s' = 0x%04x\n", ver, dosver);
      }
  
@@ -5103,7 +5124,7 @@ index c550737..593725e 100644
  
      // Setup default drive
      if(getenv(ENV_DEF_DRIVE))
-@@ -2610,6 +3200,7 @@ void init_dos(int argc, char **argv)
+@@ -2610,6 +3202,7 @@ void init_dos(int argc, char **argv)
              debug(debug_dos, "set default drive = '%c'\n", c + 'A');
          }
      }
@@ -5111,7 +5132,7 @@ index c550737..593725e 100644
  
      // Setup CWD
      if(getenv(ENV_CWD))
-@@ -2632,14 +3223,15 @@ void init_dos(int argc, char **argv)
+@@ -2632,14 +3225,15 @@ void init_dos(int argc, char **argv)
              debug(debug_dos, "\tWARNING: working directory outside default drive\n");
      }
  
@@ -6454,7 +6475,7 @@ index 5cbc80b..406f526 100644
  // Loaders
  int dos_load_exe(FILE *f, uint16_t psp_mcb);
 diff --git a/src/main.c b/src/main.c
-index c40d330..12f4115 100644
+index c40d330..afb44b2 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -1,13 +1,21 @@
@@ -6479,7 +6500,7 @@ index c40d330..12f4115 100644
  #include "os.h"
  
  #include <errno.h>
-@@ -21,13 +29,154 @@
+@@ -21,13 +29,160 @@
  #include <sys/wait.h>
  #include <unistd.h>
  
@@ -6595,8 +6616,14 @@ index c40d330..12f4115 100644
 +    gEmu2ShouldExit = 1;
 +}
 +
++int Emu2UsesDisplay(void)
++{
++    return boot_active || video_active() || v3_active();
++}
++
 +void Emu2Reset(void)
 +{
++    gTraceDosx = 0;
 +    win_program[0] = 0;
 +    boot_active = boot_writable = reboot_requested = setup_active = 0;
 +    cmos_index = 0;
@@ -6637,7 +6664,7 @@ index c40d330..12f4115 100644
      }
      else if(port == 0x3D4 || port == 0x3D5)
          return video_crtc_read(port);
-@@ -41,7 +190,18 @@ uint8_t read_port(unsigned port)
+@@ -41,7 +196,18 @@ uint8_t read_port(unsigned port)
  
  void write_port(unsigned port, uint8_t value)
  {
@@ -6657,7 +6684,7 @@ index c40d330..12f4115 100644
          port_timer_write(port, value);
      else if(port == 0x03D4 || port == 0x03D5)
          video_crtc_write(port, value);
-@@ -64,7 +224,7 @@ void emulator_update(void)
+@@ -64,7 +230,7 @@ void emulator_update(void)
  // BIOS - GET EQUIPMENT FLAG
  static void intr11(void)
  {
@@ -6666,7 +6693,7 @@ index c40d330..12f4115 100644
  }
  
  // BIOS - GET MEMORY
-@@ -76,31 +236,156 @@ static void intr12(void)
+@@ -76,31 +242,156 @@ static void intr12(void)
  // Network access, ignored.
  static void intr2a(void) {}
  
@@ -6674,7 +6701,24 @@ index c40d330..12f4115 100644
 -static void intr25(void)
 +// INT 25h/26h return carry in the live flags, not on the caller's stack.
 +static void absolute_disk_io(unsigned inum)
-+{
+ {
+-    debug(debug_int, "D-25%04X: CX=%04X\n", cpuGetAX(), cpuGetCX());
+-    // AH=80 : timeout
+-    // AL=02 : drive not ready
+-    cpuSetAX(0x8002);
+-    cpuSetFlag(cpuFlag_CF);
+-
+-    // This call returns via RETF instead of IRET, we simulate this by
+-    // manipulating stack directly.
+-    // POP IP / CS / FLAGS
+-    int ip = cpuPopWord();
+-    int cs = cpuPopWord();
+-    int flags = cpuPopWord();
+-    // PUSH flags twice
+-    cpuPushWord(flags);
+-    cpuPushWord(flags);
+-    cpuPushWord(cs);
+-    cpuPushWord(ip);
 +    unsigned drive = cpuGetAX() & 0xff;
 +    unsigned sector = cpuGetDX(), count = cpuGetCX();
 +    unsigned buffer = cpuGetAddrDS(cpuGetBX());
@@ -6704,24 +6748,7 @@ index c40d330..12f4115 100644
 +}
 +
 +static unsigned move_base(unsigned desc)
- {
--    debug(debug_int, "D-25%04X: CX=%04X\n", cpuGetAX(), cpuGetCX());
--    // AH=80 : timeout
--    // AL=02 : drive not ready
--    cpuSetAX(0x8002);
--    cpuSetFlag(cpuFlag_CF);
--
--    // This call returns via RETF instead of IRET, we simulate this by
--    // manipulating stack directly.
--    // POP IP / CS / FLAGS
--    int ip = cpuPopWord();
--    int cs = cpuPopWord();
--    int flags = cpuPopWord();
--    // PUSH flags twice
--    cpuPushWord(flags);
--    cpuPushWord(flags);
--    cpuPushWord(cs);
--    cpuPushWord(ip);
++{
 +    return get16(desc + 2) | (cpuReadByte(desc + 4) << 16) |
 +           ((unsigned)cpuReadByte(desc + 7) << 24);
 +}
@@ -6843,7 +6870,7 @@ index c40d330..12f4115 100644
      debug(debug_int, "INT 19: System reset!\n");
      exit(0);
  }
-@@ -114,6 +399,8 @@ void bios_routine(unsigned inum)
+@@ -114,6 +405,8 @@ void bios_routine(unsigned inum)
          intr20();
      else if(inum == 0x22)
          intr22();
@@ -6852,7 +6879,7 @@ index c40d330..12f4115 100644
      else if(inum == 0x1A)
          intr1A();
      else if(inum == 0x19)
-@@ -124,19 +411,25 @@ void bios_routine(unsigned inum)
+@@ -124,19 +417,25 @@ void bios_routine(unsigned inum)
          intr10();
      else if(inum == 0x11)
          intr11();
@@ -6882,7 +6909,7 @@ index c40d330..12f4115 100644
      else if(inum == 0x29)
          intr29();
      else if(inum == 0x2A)
-@@ -192,16 +485,132 @@ NORETURN static void exit_handler(int x)
+@@ -192,16 +491,132 @@ NORETURN static void exit_handler(int x)
      exit(1);
  }
  
@@ -7018,7 +7045,7 @@ index c40d330..12f4115 100644
      // BIOS date at F000:FFF5
      memory[0xFFFF5] = 0x30;
      memory[0xFFFF6] = 0x31;
-@@ -215,8 +624,16 @@ static void init_bios_mem(void)
+@@ -215,8 +630,16 @@ static void init_bios_mem(void)
      update_timer();
  }
  
@@ -7036,7 +7063,7 @@ index c40d330..12f4115 100644
      int i;
      prog_name = argv[0];
  
-@@ -312,7 +729,26 @@ int main(int argc, char **argv)
+@@ -312,7 +735,26 @@ int main(int argc, char **argv)
      init_debug(argv[1]);
      init_cpu();
  
@@ -7064,7 +7091,7 @@ index c40d330..12f4115 100644
      {
          load_binary_prog(argv[1], bin_load_addr);
          cpuSetIP(bin_load_ip);
-@@ -322,8 +758,15 @@ int main(int argc, char **argv)
+@@ -322,8 +764,15 @@ int main(int argc, char **argv)
          cpuSetSP(0xFFFF);
          cpuSetSS(0);
      }
@@ -7081,7 +7108,7 @@ index c40d330..12f4115 100644
  
      struct sigaction timer_action, exit_action;
      exit_action.sa_handler = exit_handler;
-@@ -346,11 +789,14 @@ int main(int argc, char **argv)
+@@ -346,11 +795,14 @@ int main(int argc, char **argv)
      setitimer(ITIMER_REAL, &itv, 0);
      if(!skip_init_bios)
          init_bios_mem();
@@ -7359,7 +7386,7 @@ index 22ef25b..db9823e 100644
 +           ((now.tv_sec == target->tv_sec) && (now.tv_usec >= target->tv_usec));
  }
 diff --git a/src/video.c b/src/video.c
-index 929f5f2..ba81fdb 100644
+index 929f5f2..e7bd89e 100644
 --- a/src/video.c
 +++ b/src/video.c
 @@ -1,4 +1,6 @@
@@ -7887,9 +7914,10 @@ index 929f5f2..ba81fdb 100644
  static unsigned get_last_used_row(void)
  {
      unsigned max = 0;
-@@ -228,14 +707,14 @@ static void exit_video(void)
+@@ -228,14 +707,15 @@ static void exit_video(void)
  static void init_video(void)
  {
++    ConsoleClear();
      debug(debug_video, "starting video emulation.\n");
 -    int tty_fd = open("/dev/tty", O_NOCTTY | O_WRONLY);
 -    if(tty_fd < 0)
@@ -7910,7 +7938,7 @@ index 929f5f2..ba81fdb 100644
      video_initialized = 1;
  
      clear_terminal();
-@@ -287,6 +766,7 @@ static void vid_set_font(unsigned lines)
+@@ -287,6 +767,7 @@ static void vid_set_font(unsigned lines)
      }
      // Set new mode:
      vid_sy = rows;
@@ -7918,7 +7946,7 @@ index 929f5f2..ba81fdb 100644
      vid_font_lines = lines;
      memory[0x484] = vid_sy - 1;
      memory[0x485] = vid_font_lines;
-@@ -343,55 +823,24 @@ static void put_vc(uint8_t c)
+@@ -343,55 +824,24 @@ static void put_vc(uint8_t c)
  // Move terminal cursor to the position
  static void term_goto_xy(unsigned x, unsigned y)
  {
@@ -7985,7 +8013,7 @@ index 929f5f2..ba81fdb 100644
  }
  
  // Save screen dump to video log
-@@ -428,10 +877,41 @@ static void debug_screen(void)
+@@ -428,10 +878,41 @@ static void debug_screen(void)
  // Compares current screen with memory data
  void check_screen(void)
  {
@@ -8027,7 +8055,7 @@ index 929f5f2..ba81fdb 100644
      debug(debug_video, "check_screen, redrawing\n");
      debug_screen();
  
-@@ -459,10 +939,10 @@ void check_screen(void)
+@@ -459,10 +940,10 @@ void check_screen(void)
      if(term_cursor != vid_cursor)
      {
          term_cursor = vid_cursor;
@@ -8042,7 +8070,7 @@ index 929f5f2..ba81fdb 100644
      }
      if(term_cursor && vid_sx)
      {
-@@ -653,13 +1133,65 @@ void intr10(void)
+@@ -653,13 +1134,65 @@ void intr10(void)
      if(!video_initialized)
          init_video();
      unsigned ax = cpuGetAX();
@@ -8110,7 +8138,7 @@ index 929f5f2..ba81fdb 100644
          break;
      case 0x01:                              // SET CURSOR SHAPE
          if((cpuGetCX() & 0x6000) == 0x2000) // Hide cursor
-@@ -765,8 +1297,65 @@ void intr10(void)
+@@ -765,8 +1298,65 @@ void intr10(void)
          cpuSetBX((memory[0x462] << 8) | (0xFF & cpuGetBX()));
          break;
      case 0x10:
@@ -8177,7 +8205,7 @@ index 929f5f2..ba81fdb 100644
          else if(ax == 0x1003) // TODO: Set blinking state
              break;
          debug(debug_video, "UNHANDLED INT 10, AX=%04x\n", ax);
-@@ -921,7 +1510,7 @@ void intr10(void)
+@@ -921,7 +1511,7 @@ void intr10(void)
  }
  
  // CRTC port emulation, some software use it to fix "snow" in CGA modes.
@@ -8186,7 +8214,7 @@ index 929f5f2..ba81fdb 100644
  
  uint8_t video_crtc_read(int port)
  {
-@@ -931,8 +1520,11 @@ uint8_t video_crtc_read(int port)
+@@ -931,8 +1521,11 @@ uint8_t video_crtc_read(int port)
              return crtc_cursor_loc >> 8;
          if(crtc_port == 0x0F)
              return crtc_cursor_loc;
@@ -8200,7 +8228,7 @@ index 929f5f2..ba81fdb 100644
      }
      else
          return crtc_port;
-@@ -942,11 +1534,19 @@ void video_crtc_write(int port, uint8_t value)
+@@ -942,11 +1535,19 @@ void video_crtc_write(int port, uint8_t value)
  {
      if(port & 1)
      {
@@ -8220,7 +8248,7 @@ index 929f5f2..ba81fdb 100644
      }
      else
          crtc_port = value;
-@@ -956,3 +1556,26 @@ int video_get_col(void)
+@@ -956,3 +1557,26 @@ int video_get_col(void)
  {
      return vid_posx[vid_page];
  }
